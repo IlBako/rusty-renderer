@@ -121,3 +121,23 @@ impl From<&Scene> for GpuSceneSettings {
         }
     }
 }
+
+#[repr(C)]
+#[derive(Copy, Clone, Pod, Zeroable)]
+pub(super) struct GpuRenderParams {
+    frame_idx: u32,
+    samples_count: u32,
+    _padding: [u32; 2],
+}
+
+const _: () = assert!(size_of::<GpuRenderParams>() == 16);
+
+impl GpuRenderParams {
+    pub(super) fn new(frame_idx: u32, samples_count: u32) -> Self {
+        Self {
+            frame_idx,
+            samples_count,
+            _padding: [0; 2],
+        }
+    }
+}

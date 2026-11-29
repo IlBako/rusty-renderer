@@ -4,7 +4,7 @@ use wgpu::{
 };
 
 use super::{
-    gpu_types::{GpuCamera, GpuLight, GpuMaterial, GpuSceneSettings, GpuSphere},
+    gpu_types::{GpuCamera, GpuLight, GpuMaterial, GpuRenderParams, GpuSceneSettings, GpuSphere},
     storage_buffer::StorageBuffer,
 };
 use crate::scene::{Camera, Scene};
@@ -22,10 +22,14 @@ const INITIAL_MATERIAL_CAPACITY: u64 = 4;
 const INITIAL_LIGHT_CAPACITY: u64 = 4;
 
 pub(crate) struct Tracer {
+    frame_idx: u32,
+    samples_count: u32,
     compute_pipeline: ComputePipeline,
     frame_bind_group: BindGroup,
     scene_bind_group: BindGroup,
     camera_buffer: Buffer,
+    render_params_buffer: Buffer,
+    accumulation_buffer: Buffer,
     sphere_buffer: StorageBuffer,
     material_buffer: StorageBuffer,
     light_buffer: StorageBuffer,
@@ -35,7 +39,7 @@ pub(crate) struct Tracer {
 }
 
 impl Tracer {
-    pub(crate) fn new(device: &Device, view: &TextureView) -> Self {
+    pub(crate) fn new(device: &Device, view: &TextureView, size: (u32, u32)) -> Self {
         let compute_shader =
             device.create_shader_module(wgpu::include_wgsl!("shaders/compute_shader.wgsl"));
 
@@ -63,6 +67,30 @@ impl Tracer {
                         count: None,
                         ty: wgpu::BindingType::Buffer {
                             ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                    },
+                    // @group(0) @binding(2)
+                    // var<uniform> render_params: RenderParams;
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 2,
+                        visibility: wgpu::ShaderStages::COMPUTE,
+                        count: None,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                    },
+                    // @group(0) @binding(3)
+                    // var<storage, read_write> accumulation_buffer: array<vec4f>;
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 3,
+                        visibility: wgpu::ShaderStages::COMPUTE,
+                        count: None,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Storage { read_only: false },
                             has_dynamic_offset: false,
                             min_binding_size: None,
                         },
@@ -150,8 +178,26 @@ impl Tracer {
             size: size_of::<GpuCamera>() as u64,
         });
 
-        let frame_bind_group =
-            Self::build_frame_bind_group(device, view, &camera_buffer, &frame_bind_group_layout);
+        let render_params_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("RenderParams Buffer"),
+            mapped_at_creation: false,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            size: size_of::<GpuRenderParams>() as u64,
+        });
+
+        let accumulation_buffer = Self::create_accumulation_buffer(
+            device,
+            size.0 as u64 * size.1 as u64 * (size_of::<[f32; 4]>() as u64),
+        );
+
+        let frame_bind_group = Self::build_frame_bind_group(
+            device,
+            view,
+            &camera_buffer,
+            &render_params_buffer,
+            &accumulation_buffer,
+            &frame_bind_group_layout,
+        );
 
         let sphere_buffer = StorageBuffer::new(
             device,
@@ -188,10 +234,14 @@ impl Tracer {
         );
 
         Self {
+            frame_idx: 0,
+            samples_count: 0,
             compute_pipeline,
             frame_bind_group,
             scene_bind_group,
             camera_buffer,
+            render_params_buffer,
+            accumulation_buffer,
             sphere_buffer,
             material_buffer,
             light_buffer,
@@ -220,10 +270,36 @@ impl Tracer {
         );
     }
 
+    pub(crate) fn reset_samples_count(&mut self) {
+        self.samples_count = 0;
+    }
+
+    fn resize_accumulation_buffer(&mut self, device: &Device, size: (u32, u32)) {
+        let byte_size = size.0 as u64 * size.1 as u64 * size_of::<[f32; 4]>() as u64;
+        self.accumulation_buffer = Self::create_accumulation_buffer(device, byte_size);
+    }
+
+    pub(crate) fn resize(&mut self, device: &Device, view: &TextureView, size: (u32, u32)) {
+        self.reset_samples_count();
+        self.resize_accumulation_buffer(device, size);
+        self.rebuild_frame_bind_group(device, view);
+    }
+
     pub(crate) fn upload_camera(&self, queue: &Queue, camera: &Camera) {
         let camera = GpuCamera::from(camera);
         let camera_bytes: &[u8] = bytemuck::bytes_of(&camera);
         queue.write_buffer(&self.camera_buffer, 0, camera_bytes);
+    }
+
+    pub(crate) fn upload_render_params(&mut self, queue: &Queue) {
+        self.frame_idx = self.frame_idx.wrapping_add(1);
+        self.samples_count = self.samples_count.wrapping_add(1);
+        let render_params = GpuRenderParams::new(self.frame_idx, self.samples_count);
+        queue.write_buffer(
+            &self.render_params_buffer,
+            0,
+            bytemuck::bytes_of(&render_params),
+        );
     }
 
     pub(crate) fn upload_scene(&mut self, device: &Device, queue: &Queue, scene: &Scene) {
@@ -254,6 +330,8 @@ impl Tracer {
         device: &Device,
         view: &TextureView,
         camera_buffer: &Buffer,
+        render_params_buffer: &Buffer,
+        accumulation_buffer: &Buffer,
         bind_group_layout: &BindGroupLayout,
     ) -> BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -267,6 +345,14 @@ impl Tracer {
                 wgpu::BindGroupEntry {
                     binding: 1,
                     resource: camera_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: render_params_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: accumulation_buffer.as_entire_binding(),
                 },
             ],
         })
@@ -304,11 +390,13 @@ impl Tracer {
         })
     }
 
-    pub(crate) fn rebuild_frame_bind_group(&mut self, device: &Device, view: &TextureView) {
+    fn rebuild_frame_bind_group(&mut self, device: &Device, view: &TextureView) {
         self.frame_bind_group = Self::build_frame_bind_group(
             device,
             view,
             &self.camera_buffer,
+            &self.render_params_buffer,
+            &self.accumulation_buffer,
             &self.frame_bind_group_layout,
         );
     }
@@ -322,5 +410,14 @@ impl Tracer {
             &self.settings_buffer,
             &self.scene_bind_group_layout,
         );
+    }
+
+    fn create_accumulation_buffer(device: &Device, size: u64) -> Buffer {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Accumulation Buffer"),
+            size,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        })
     }
 }

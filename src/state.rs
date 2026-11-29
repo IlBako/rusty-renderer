@@ -38,7 +38,7 @@ impl State {
 
         let scene = Scene::demo();
 
-        let mut tracer = Tracer::new(&gpu.device, &output_view);
+        let mut tracer = Tracer::new(&gpu.device, &output_view, (size.width, size.height));
         tracer.upload_scene(&gpu.device, &gpu.queue, &scene);
 
         Ok(Self {
@@ -66,8 +66,9 @@ impl State {
 
         self.display
             .rebuild_bind_group(&self.gpu.device, &self.output_view);
+
         self.tracer
-            .rebuild_frame_bind_group(&self.gpu.device, &self.output_view);
+            .resize(&self.gpu.device, &self.output_view, (width, height));
 
         self.window.request_redraw();
     }
@@ -84,6 +85,8 @@ impl State {
         };
 
         self.tracer.upload_camera(&self.gpu.queue, &self.camera);
+
+        self.tracer.upload_render_params(&self.gpu.queue);
 
         let surface_view = output
             .texture
@@ -114,28 +117,34 @@ impl State {
 
     pub(crate) fn pan(&mut self, dx: f64, dy: f64) {
         self.camera.pan(dx, dy);
+        self.tracer.reset_samples_count();
     }
 
     pub(crate) fn orbit(&mut self, dx: f64, dy: f64) {
         self.camera.orbit(dx, dy);
+        self.tracer.reset_samples_count();
     }
 
     pub(crate) fn dolly(&mut self, amount: f32) {
         self.camera.dolly(amount);
+        self.tracer.reset_samples_count();
     }
 
     pub(crate) fn reset_camera(&mut self) {
         self.camera.reset_camera();
+        self.tracer.reset_samples_count();
     }
 
     pub(crate) fn add_random_sphere(&mut self) {
         self.scene.add_random_sphere(&mut self.rng);
+        self.tracer.reset_samples_count();
         self.tracer
             .upload_scene(&self.gpu.device, &self.gpu.queue, &self.scene);
     }
 
     pub(crate) fn remove_last_sphere(&mut self) {
         self.scene.remove_last_sphere();
+        self.tracer.reset_samples_count();
         self.tracer
             .upload_scene(&self.gpu.device, &self.gpu.queue, &self.scene);
     }

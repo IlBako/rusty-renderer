@@ -11,6 +11,11 @@ struct Ray {
     dir: vec3<f32>,
 }
 
+struct RenderParams {
+    frame_idx: u32,
+    samples_count: u32,
+}
+
 struct Sphere {
     center: vec3<f32>,
     radius: f32,
@@ -48,6 +53,12 @@ var output_texture: texture_storage_2d<rgba8unorm, write>;
 @group(0) @binding(1)
 var<uniform> camera: Camera;
 
+@group(0) @binding(2)
+var<uniform> render_params: RenderParams;
+
+@group(0) @binding(3)
+var<storage, read_write> accumulation_buffer: array<vec4f>;
+
 @group(1) @binding(0)
 var<storage, read> spheres: array<Sphere>;
 
@@ -66,6 +77,10 @@ const T_MAX: f32 = 1e30;
 const NO_HIT: f32 = -1.0;
 const SHADOW_BIAS: f32 = 0.01;
 
+const DEBUG_RNG: bool = false;
+
+var<private> rng_state: u32;
+
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) global_id: vec3<u32>) {
     let bounds = textureDimensions(output_texture);
@@ -73,15 +88,57 @@ fn main(@builtin(global_invocation_id) global_id: vec3<u32>) {
         return;
     }
 
-    let ray = camera_ray(global_id.xy, bounds);
-    let hit = closest_hit(ray);
+    // Seed once per invocation
+    init_rng(global_id.xy, render_params.frame_idx);
 
-    var color = scene_settings.sky_color;
-    if hit.t != NO_HIT {
-        color = shade(hit);
+    var color: vec3<f32>;
+
+    if (DEBUG_RNG) {
+        let r = rand_f32();
+        let g = rand_f32();
+        let b = rand_f32();
+        color = vec3<f32>(r, g, b);
+    } else {
+        let ray = camera_ray(global_id.xy, bounds);
+        let hit = closest_hit(ray);
+
+        color = scene_settings.sky_color;
+        if hit.t != NO_HIT {
+            color = shade(hit);
+        }
     }
 
-    textureStore(output_texture, global_id.xy, vec4f(color, 1.0));
+    let sample = vec4f(color, 1.0);
+
+    let idx = global_id.y * bounds.x + global_id.x;
+    let weight = 1.0 / f32(render_params.samples_count);
+    let mean = mix(accumulation_buffer[idx], sample, weight);
+    accumulation_buffer[idx] = mean;
+
+    textureStore(output_texture, global_id.xy, mean);
+}
+
+// PCG hash function to scramble bits without spatial patterns (stripes/diagonals)
+fn pcg_hash(input: u32) -> u32{
+    let state = input * 747796405u + 2891336453u;
+    let word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+// Initializes the per-invocation seed from pixel coordinates and frame index
+fn init_rng(pixel: vec2<u32>, frame_index: u32) {
+    // Combine x, y, and frame_index using large primes and cascading hashes
+    // to ensure asymmetry
+    let seed = pcg_hash(pixel.x) ^ pcg_hash(pixel.y * 1973u) ^ pcg_hash(frame_index * 9277u);
+    rng_state = pcg_hash(seed);
+}
+
+// Advances state and returns a uniform f32 strictly in [0.0, 1.0)
+fn rand_f32() -> f32 {
+    rng_state = pcg_hash(rng_state);
+    // Keep only the top 24 bits (f32 has 23 mantissa bits + 1 implicit bit).
+    // Max value is 16777215 / 16777216 = 0.99999994, so it can NEVER reach 1.0.
+    return f32(rng_state >> 8u) / f32(1u << 24u);
 }
 
 // Ray from the camera through the centre of the given pixel.
