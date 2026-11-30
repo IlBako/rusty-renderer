@@ -44,6 +44,7 @@ impl Scene {
         }
     }
 
+    #[allow(dead_code)]
     pub(crate) fn demo() -> Self {
         let mut scene = Self::new();
 
@@ -62,17 +63,30 @@ impl Scene {
 
         scene.add_light(Light::new(
             Vec3::new(1.0, 0.95, 0.9),
-            0.5,
+            0.5 * std::f32::consts::PI,
             Vec3::new(0.0, 3.0, 3.0),
         ));
 
         scene.add_light(Light::new(
             Vec3::new(1.0, 0.95, 0.9),
-            0.5,
+            0.5 * std::f32::consts::PI,
             Vec3::new(-3.0, 2.0, 0.0),
         ));
 
-        scene.environment = Environment::new(srgb_to_linear(Vec3::new(82.0, 209.0, 234.0)), 0.05);
+        scene.environment = Environment::new(srgb_to_linear(Vec3::new(82.0, 209.0, 234.0)));
+
+        scene
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn furnace() -> Self {
+        let mut scene = Self::new();
+
+        let test_mat = scene.add_material(Material::new(Vec3::splat(0.5)));
+
+        scene.add_sphere(Vec3::new(0.0, 0.0, -3.0), 1.0, test_mat);
+
+        scene.environment = Environment::new(Vec3::new(0.2, 1.1, 1.6));
 
         scene
     }

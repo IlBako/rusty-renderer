@@ -98,10 +98,9 @@ impl From<&Light> for GpuLight {
 #[derive(Copy, Clone, Pod, Zeroable)]
 pub(super) struct GpuSceneSettings {
     sky_color: [f32; 3],
-    ambient: f32,
     sphere_count: u32,
     light_count: u32,
-    _padding: [f32; 2],
+    _padding: [f32; 3],
 }
 
 const _: () = assert!(size_of::<GpuSceneSettings>() == 32);
@@ -112,12 +111,11 @@ impl From<&Scene> for GpuSceneSettings {
 
         Self {
             sky_color: environment.sky_color().to_array(),
-            ambient: environment.ambient(),
             sphere_count: u32::try_from(scene.spheres().len())
                 .expect("Spheres count overflows u32::MAX"),
             light_count: u32::try_from(scene.lights().len())
                 .expect("Lights count overflows u32::MAX"),
-            _padding: [0.0; 2],
+            _padding: [0.0; 3],
         }
     }
 }

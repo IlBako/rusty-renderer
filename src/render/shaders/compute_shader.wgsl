@@ -34,7 +34,6 @@ struct Light {
 
 struct SceneSettings {
     sky_color: vec3<f32>,
-    ambient: f32,
     sphere_count: u32,
     light_count: u32
 }
@@ -75,9 +74,13 @@ var<uniform> scene_settings: SceneSettings;
 const T_MIN: f32 = 0.001;
 const T_MAX: f32 = 1e30;
 const NO_HIT: f32 = -1.0;
-const SHADOW_BIAS: f32 = 0.01;
+const EPSILON: f32 = 1e-3;
+
+const MAX_BOUNCES: u32 = 8u;
 
 const DEBUG_RNG: bool = false;
+
+const PI: f32 = 3.141592653589793;
 
 var<private> rng_state: u32;
 
@@ -99,12 +102,37 @@ fn main(@builtin(global_invocation_id) global_id: vec3<u32>) {
         let b = rand_f32();
         color = vec3<f32>(r, g, b);
     } else {
-        let ray = camera_ray(global_id.xy, bounds);
-        let hit = closest_hit(ray);
+        let offset = vec2(rand_f32(), rand_f32());
+        var ray = camera_ray(global_id.xy, bounds, offset);
+        
+        var beta = vec3<f32>(1.0);
 
-        color = scene_settings.sky_color;
-        if hit.t != NO_HIT {
-            color = shade(hit);
+        for (var bounces = 0u; bounces <= MAX_BOUNCES; bounces++) {
+            let hit = closest_hit(ray);
+
+            // Escaped ray: collect sky radiance weighted by throughput and terminate
+            if hit.t == NO_HIT {
+                color += beta * scene_settings.sky_color;
+                break;
+            }
+
+            // Ensure the normal faces against the incoming ray
+            let normal = select(-hit.normal, hit.normal, dot(hit.normal, -ray.dir) > 0.0);
+
+            // Collect direct light at this vertex BEFORE updating beta for the next bounce (theory §3)
+            color += beta * shade(hit, normal);
+
+            // Reached maximum bounces without escaping; no more bounces allowed
+            if bounces == MAX_BOUNCES {
+                break;
+            }
+
+            // Update path throughput (f_r * cos(theta) / p simplifies to albedo)
+            beta *= materials[hit.material_idx].albedo;
+
+            // Sample next bounce direction and offset origin to prevent self-intersection
+            let next_dir = sample_cosine_hemisphere(normal, vec2<f32>(rand_f32(), rand_f32()));
+            ray = Ray(hit.position + normal * EPSILON, next_dir);
         }
     }
 
@@ -141,12 +169,50 @@ fn rand_f32() -> f32 {
     return f32(rng_state >> 8u) / f32(1u << 24u);
 }
 
-// Ray from the camera through the centre of the given pixel.
-fn camera_ray(pixel: vec2<u32>, bounds: vec2<u32>) -> Ray {
+fn sample_uniform_disk(point: vec2f) -> vec2f {
+    let offset = 2*point - vec2f(1,1);
+    if (offset.x == 0 && offset.y == 0){
+        return vec2f(0,0);
+    }
+
+    var r: f32;
+    var theta: f32;
+
+    if (abs(offset.x) > abs(offset.y)) {
+        r = offset.x;
+        theta = PI/4.0 * (offset.y / offset.x);
+    } else {
+        r = offset.y;
+        theta = PI/2.0 - PI/4.0 * (offset.x / offset.y);
+    }
+
+    return r * vec2f(cos(theta), sin(theta));
+}
+
+// Builds a right-handed orthonormal basis around a unit normal n
+fn build_onb(n: vec3f) -> mat3x3f {
+    let s = select(-1.0, 1.0, n.z >= 0.0);
+    let a = -1.0 / (s + n.z);
+    let b = n.x * n.y * a;
+    let tangent = vec3f(1.0 + s * n.x * n.x * a, s * b, -s * n.x);
+    let bitangent = vec3f(b, s + n.y * n.y * a, -n.y);
+    return mat3x3f(tangent, bitangent, n);
+}
+
+// Implementation of Malley's method for Cosine-weighted hemisphere sampling
+fn sample_cosine_hemisphere(normal: vec3f, point: vec2f) -> vec3f {
+    let disk_sample = sample_uniform_disk(point);
+    let z= sqrt(max(1.0 - disk_sample.x*disk_sample.x - disk_sample.y*disk_sample.y, 0));
+    let local_dir = vec3f(disk_sample.xy, z);
+    return build_onb(normal) * local_dir;
+}
+
+// Ray from the camera to the given pixel.
+fn camera_ray(pixel: vec2<u32>, bounds: vec2<u32>, offset: vec2<f32>) -> Ray {
     let aspect_ratio = f32(bounds.x) / f32(bounds.y);
 
-    // Pixel centre in [0, 1], y pointing down
-    let uv = (vec2f(pixel) + 0.5) / vec2f(bounds);
+    // Sub-Pixel position
+    let uv = (vec2f(pixel) + offset) / vec2f(bounds);
 
     // Point on the image plane at distance 1: [-1, 1] with y up,
     // scaled by the field of view and the aspect ratio
@@ -196,24 +262,22 @@ fn in_shadow(point: vec3<f32>, dir: vec3<f32>) -> bool {
     return false;
 }
 
-fn shade(hit: Hit) -> vec3<f32> {
+fn shade(hit: Hit, normal: vec3<f32>) -> vec3<f32> {
+    let brdf = materials[hit.material_idx].albedo / PI;
+    var total_light = vec3<f32>(0.0);
 
-    let sphere_color = materials[hit.material_idx].albedo;
-
-    var total_light = scene_settings.ambient * sphere_color;
-
-    for (var i = 0u; i < scene_settings.light_count; i++){
+    for (var i = 0u; i < scene_settings.light_count; i++) {
         let current_light = lights[i];
-        
-        let diffuse = max(dot(hit.normal, current_light.direction), 0.0);
+        let diffuse = max(dot(normal, current_light.direction), 0.0);
 
         // Start the shadow ray slightly off the surface so it does not hit its own sphere
-        if (diffuse == 0 || in_shadow(hit.position + SHADOW_BIAS * hit.normal, current_light.direction)) {
+        if (diffuse == 0.0 || in_shadow(hit.position + EPSILON * normal, current_light.direction)) {
             continue;
         }
-        
-        total_light += sphere_color * current_light.color * diffuse * current_light.intensity;
+
+        total_light += brdf * current_light.color * current_light.intensity * diffuse;
     }
+
     return total_light;
 }
 

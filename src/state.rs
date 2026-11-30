@@ -36,7 +36,7 @@ impl State {
 
         let camera = Camera::new(Vec3::new(0.0, 0.0, -3.0), 5.0, 60.0_f32.to_radians());
 
-        let scene = Scene::demo();
+        let scene = Scene::furnace();
 
         let mut tracer = Tracer::new(&gpu.device, &output_view, (size.width, size.height));
         tracer.upload_scene(&gpu.device, &gpu.queue, &scene);
