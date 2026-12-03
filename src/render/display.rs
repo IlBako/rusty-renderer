@@ -1,10 +1,16 @@
-use wgpu::{BindGroup, CommandEncoder, Device, RenderPipeline, TextureFormat, TextureView};
+use wgpu::{
+    BindGroup, BindGroupLayout, Buffer, CommandEncoder, Device, Queue, RenderPipeline,
+    TextureFormat, TextureView,
+};
 
-use super::output::create_texture_bind_group;
+use super::{DisplaySettings, gpu_types::GpuDisplaySettings};
 
 pub(crate) struct Display {
+    display_settings: DisplaySettings,
     render_pipeline: RenderPipeline,
     render_bind_group: BindGroup,
+    display_settings_buffer: Buffer,
+    render_bind_group_layout: BindGroupLayout,
 }
 
 impl Display {
@@ -12,9 +18,47 @@ impl Display {
         let shader =
             device.create_shader_module(wgpu::include_wgsl!("shaders/display_shader.wgsl"));
 
+        let render_bind_group_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("Render Bind Group Layout"),
+                entries: &[
+                    // @group(0) @binding(0)
+                    // var output_texture: texture_2d<f32>;
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        count: None,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                    },
+                    // @group(0) @binding(1)
+                    // var<uniform> display_settings: DisplaySettings;
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        count: None,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                    },
+                ],
+            });
+
+        let render_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("Render Pipeline Layout"),
+                bind_group_layouts: &[Some(&render_bind_group_layout)],
+                immediate_size: 0,
+            });
+
         let render_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("Render pipeline"),
-            layout: None,
+            layout: Some(&render_pipeline_layout),
             vertex: wgpu::VertexState {
                 module: &shader,
                 entry_point: Some("vs_main"),
@@ -50,12 +94,45 @@ impl Display {
             cache: None,
         });
 
-        let render_bind_group = Self::build_bind_group(&render_pipeline, device, view);
+        let display_settings_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("DisplaySettings Buffer"),
+            mapped_at_creation: false,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            size: size_of::<GpuDisplaySettings>() as u64,
+        });
+
+        let render_bind_group = Self::build_bind_group(
+            device,
+            view,
+            &display_settings_buffer,
+            &render_bind_group_layout,
+        );
+
+        let display_settings = DisplaySettings::new(0.0);
 
         Self {
+            display_settings,
             render_pipeline,
             render_bind_group,
+            display_settings_buffer,
+            render_bind_group_layout,
         }
+    }
+
+    pub(crate) fn upload_display_settings(&self, queue: &Queue) {
+        let display_settings = GpuDisplaySettings::from(&self.display_settings);
+        let display_settings_bytes: &[u8] = bytemuck::bytes_of(&display_settings);
+        queue.write_buffer(&self.display_settings_buffer, 0, display_settings_bytes);
+    }
+
+    pub(crate) fn increase_exposure(&mut self) {
+        let new_exposure = self.display_settings.exposure() + 1.0;
+        self.display_settings.change_exposure(new_exposure);
+    }
+
+    pub(crate) fn decrease_exposure(&mut self) {
+        let new_exposure = self.display_settings.exposure() - 1.0;
+        self.display_settings.change_exposure(new_exposure);
     }
 
     pub(crate) fn create_render_pass(
@@ -90,19 +167,33 @@ impl Display {
     }
 
     fn build_bind_group(
-        render_pipeline: &RenderPipeline,
         device: &Device,
         view: &TextureView,
+        display_settings_buffer: &Buffer,
+        bind_group_layout: &BindGroupLayout,
     ) -> BindGroup {
-        create_texture_bind_group(
-            device,
-            Some("Render Bind Group"),
-            &render_pipeline.get_bind_group_layout(0),
-            view,
-        )
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Render Bind Group"),
+            layout: bind_group_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: display_settings_buffer.as_entire_binding(),
+                },
+            ],
+        })
     }
 
     pub(crate) fn rebuild_bind_group(&mut self, device: &Device, view: &TextureView) {
-        self.render_bind_group = Self::build_bind_group(&self.render_pipeline, device, view);
+        self.render_bind_group = Self::build_bind_group(
+            device,
+            view,
+            &self.display_settings_buffer,
+            &self.render_bind_group_layout,
+        );
     }
 }

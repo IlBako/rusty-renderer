@@ -4,7 +4,10 @@
 
 use bytemuck::{Pod, Zeroable};
 
-use crate::scene::{Camera, Light, Material, Scene, Sphere};
+use crate::{
+    render::DisplaySettings,
+    scene::{Camera, Light, Material, Scene, Sphere},
+};
 
 #[repr(C)]
 #[derive(Copy, Clone, Pod, Zeroable)]
@@ -136,6 +139,24 @@ impl GpuRenderParams {
             frame_idx,
             samples_count,
             _padding: [0; 2],
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, Pod, Zeroable)]
+pub(super) struct GpuDisplaySettings {
+    exposure: f32,
+    _padding: [f32; 3],
+}
+
+const _: () = assert!(size_of::<GpuDisplaySettings>() == 16);
+
+impl From<&DisplaySettings> for GpuDisplaySettings {
+    fn from(display_settings: &DisplaySettings) -> Self {
+        Self {
+            exposure: display_settings.exposure(),
+            _padding: [0.0, 0.0, 0.0],
         }
     }
 }

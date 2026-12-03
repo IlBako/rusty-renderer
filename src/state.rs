@@ -33,10 +33,11 @@ impl State {
             create_output_texture(&gpu.device, (size.width, size.height));
 
         let display = Display::new(&gpu.device, gpu.surface_format(), &output_view);
+        display.upload_display_settings(&gpu.queue);
 
         let camera = Camera::new(Vec3::new(0.0, 0.0, -3.0), 5.0, 60.0_f32.to_radians());
 
-        let scene = Scene::furnace();
+        let scene = Scene::demo();
 
         let mut tracer = Tracer::new(&gpu.device, &output_view, (size.width, size.height));
         tracer.upload_scene(&gpu.device, &gpu.queue, &scene);
@@ -147,5 +148,15 @@ impl State {
         self.tracer.reset_samples_count();
         self.tracer
             .upload_scene(&self.gpu.device, &self.gpu.queue, &self.scene);
+    }
+
+    pub(crate) fn increase_exposure(&mut self) {
+        self.display.increase_exposure();
+        self.display.upload_display_settings(&self.gpu.queue);
+    }
+
+    pub(crate) fn decrease_exposure(&mut self) {
+        self.display.decrease_exposure();
+        self.display.upload_display_settings(&self.gpu.queue);
     }
 }

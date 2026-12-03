@@ -104,6 +104,8 @@ impl ApplicationHandler for App {
                             KeyCode::Space => state.reset_camera(),
                             KeyCode::Enter => state.add_random_sphere(),
                             KeyCode::Backspace => state.remove_last_sphere(),
+                            KeyCode::KeyP => state.increase_exposure(),
+                            KeyCode::KeyM => state.decrease_exposure(),
                             _ => {}
                         }
                     }
